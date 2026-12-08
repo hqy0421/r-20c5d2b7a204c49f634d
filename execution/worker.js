@@ -78,10 +78,33 @@ async function handleWork(request) {
   }
 }
 
+async function handleWarm(request) {
+  const warmId = request.warmId ?? request.id ?? null;
+  const cold = !engine;
+  try {
+    // Actually import the kernel chunk in this realm; this is the real kernel
+    // load that a cold first proof would otherwise pay for.
+    await loadKernel();
+    endpoint.postMessage({
+      kind: 'warmed',
+      warmId,
+      cold,
+      ready: performance.now(),
+      resources: resources(),
+    });
+  } catch (error) {
+    endpoint.postMessage({ kind: 'warm-failed', warmId, reason: error.message });
+  }
+}
+
 endpoint.onmessage = event => {
   const request = event.data;
   if (request.kind === 'stop') {
     if (active && active.id === request.id) active.stopped = true;
+    return;
+  }
+  if (request.kind === 'warm') {
+    void handleWarm(request);
     return;
   }
   if (request.kind === 'work') {

@@ -63,4 +63,8 @@ export function mountStudio(root) {
   return session;
 }
 
-mountStudio(document.getElementById('studio'));
+const session = mountStudio(document.getElementById('studio'));
+// Scripted bench checks and the local verification harness drive the same
+// session the UI uses; this is a local-only page with no remote endpoints.
+globalThis.WorkerCurve = { session };
+export { session };

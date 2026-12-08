@@ -14,7 +14,7 @@ function sampleRows(stations) {
 
 function resourceRows(timing, stations) {
   return [
-    ...timing.resources.map(row => ['Page', row]),
+    ...(timing.resources ?? []).map(row => ['Page', row]),
     ...stations.resources.map(row => ['Worker ' + row.slot, row]),
   ].map(([owner, row]) => [
     owner,
@@ -58,6 +58,13 @@ export class RunPanel {
     this.trace.id = 'trace-drawing';
     this.cancel = button('Cancel tracing', () => session.cancel());
     this.cancel.id = 'cancel-trace';
+    this.preheat = button('Preheat worker kernels', this.guard(() => this.preheatStations()));
+    this.preheat.id = 'preheat-workers';
+    this.rebuildOne = button('Rebuild station 1', this.guard(() => this.rebuildStation(1)));
+    this.rebuildOne.id = 'rebuild-station-1';
+    this.rebuildTwo = button('Rebuild station 2', this.guard(() => this.rebuildStation(2)));
+    this.rebuildTwo.id = 'rebuild-station-2';
+    this.stationControls = line(this.preheat, this.rebuildOne, this.rebuildTwo);
     this.metricRows = tag('div');
     this.stations = tag('div');
     this.resources = tag('div');
@@ -85,7 +92,7 @@ export class RunPanel {
     this.root.append(
       group(
         'Tracing bench', field('Execution lane', this.mode), field('Sampling grade', this.quality),
-        line(this.trace, this.cancel), this.traceProgress, this.traceState,
+        line(this.trace, this.cancel), this.traceProgress, this.traceState, this.stationControls,
       ),
       group(
         'Lane comparison', line(this.compare, this.export), this.batchLabel,
@@ -117,17 +124,34 @@ export class RunPanel {
     }
   }
 
+  async preheatStations() {
+    await this.session.preheat();
+    this.paintStatus();
+    this.paintComparison();
+  }
+
+  rebuildStation(number) {
+    this.session.rebuildStation(number);
+    this.paintStatus();
+    this.paintComparison();
+  }
+
   paintStatus() {
     const state = this.session.active;
     const { queued, slots } = this.session.pool.status();
     this.trace.disabled = Boolean(state) || Boolean(this.sequence);
     this.cancel.disabled = !state;
     this.compare.disabled = Boolean(state) || Boolean(this.sequence);
+    this.preheat.disabled = Boolean(state) || Boolean(this.sequence);
+    this.rebuildOne.disabled = Boolean(state) || Boolean(this.sequence);
+    this.rebuildTwo.disabled = Boolean(state) || Boolean(this.sequence);
     this.batchLabel.textContent = this.sequence ?? '';
     this.export.disabled = !this.session.ledger.latest();
     if (!state) {
       this.traceProgress.hidden = true;
-      this.traceState.textContent = slots.filter(slot => slot.started).length + ' workers available';
+      const warm = slots.filter(slot => slot.warm).length;
+      const cold = slots.length - warm;
+      this.traceState.textContent = slots.length + ' stations · ' + warm + ' warm · ' + cold + ' cold';
       return;
     }
     const { done, total } = workloadProgress(state.progress);
@@ -168,21 +192,26 @@ export class RunPanel {
     );
     this.longTasks.replaceChildren(
       dataGrid(['From window start (ms)', 'Duration (ms)', 'Inside (ms)'],
-        m.longTasks.map(event => [format(event.start - m.start), format(event.duration), format(event.inside)])),
+        (m.longTasks ?? []).map(event => [format(event.start - m.start), format(event.duration), format(event.inside)])),
     );
   }
 
   paintComparison() {
-    const { desk, quality, ledger } = this.session;
+    const { desk, quality, ledger, pool } = this.session;
     if (!desk.document.layers.some(layer => layer.visible)) {
       this.comparison.replaceChildren(tag('p', 'Show a plate before comparing execution lanes.'));
       return;
     }
     const plan = planRun(desk.document, desk.revision, quality, 'estimate');
-    const { mode, lanes, reason } = ledger.choose(plan);
+    const combination = pool.combinationForPlan(plan);
+    const { mode, lanes, reason } = ledger.choose(plan, combination);
+    const comboLabel = combination
+      .map(entry => 'station ' + entry.slot + (entry.cold ? ' cold' : ' warm'))
+      .join(' · ');
     this.comparison.replaceChildren(
       tag('p', mode === 'main' ? 'Main thread' : 'Module workers', 'recommendation'),
       tag('p', reason, 'secondary'),
+      tag('p', 'Upcoming mix: ' + comboLabel, 'secondary'),
       dataGrid(['Lane', 'Runs', 'Wall ms', 'Cost'], ['main', 'worker'].map(key => [
         key, lanes[key].runs, format(lanes[key].medianWall), format(lanes[key].medianCost),
       ])),

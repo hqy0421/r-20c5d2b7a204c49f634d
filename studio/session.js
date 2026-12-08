@@ -64,6 +64,31 @@ export class StudioSession extends EventTarget {
     this.emit('mode');
   }
 
+  // Explicit warm-up. Loads the Worker kernel in the selected stations (all
+  // stations by default) but creates neither a proof score nor a cutting
+  // ticket: the ledger and cut queue are untouched.
+  async preheat(target) {
+    const status = await this.pool.preheat(target);
+    this.lastMessage = 'Worker kernels preheated';
+    this.emit('stations');
+    return status;
+  }
+
+  // Tear down one station and create a fresh realm on its next job. The
+  // rebuilt station loads its kernel cold again; every other station keeps its
+  // live, warm worker.
+  rebuildStation(target = 1) {
+    const status = this.pool.rebuild(target);
+    this.lastMessage = 'Station ' + status.number + ' rebuilt · next proof loads it cold';
+    this.emit('stations');
+    return status;
+  }
+
+  // The hot/cold combination the next auto-routed worker proof would use.
+  upcomingCombination(plan = planRun(this.desk.document, this.desk.revision, this.quality, 'route')) {
+    return this.pool.combinationForPlan(plan);
+  }
+
   cancel(reason = 'Stopped at the bench') {
     if (!this.active) return false;
     const { controller, windowStart } = this.active;
@@ -80,8 +105,13 @@ export class StudioSession extends EventTarget {
     const { desk, quality } = this;
     const document = desk.document;
     const plan = planRun(document, desk.revision, quality, ++this.serial);
-    const choice = this.ledger.choose(plan);
-    const mode = requested === 'auto' ? choice.mode : requested;
+    // Auto routing compares the combination that will actually run (which
+    // stations are cold vs warm), never an all-hot cohort by proxy.
+    const auto = requested === 'auto';
+    const choice = auto
+      ? this.ledger.choose(plan, this.pool.combinationForPlan(plan))
+      : this.ledger.choose(plan);
+    const mode = auto ? choice.mode : requested;
     const assembly = new ProofAssembly(plan);
     const controller = new AbortController();
     const { signal } = controller;
